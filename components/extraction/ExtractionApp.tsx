@@ -959,8 +959,7 @@ export function ExtractionApp() {
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
-      })
-      .slice(0, 100);
+      });
     const keys = unique.map(resourceKey);
     setSelectedKeys(keys);
     sessionStorage.setItem(
@@ -1475,8 +1474,8 @@ export function ExtractionApp() {
                           </label>
                           <small>
                             <ShieldCheck size={12} />
-                            Select up to 100 resources across your Google
-                            logins. No individual property grants.
+                            Select all resources you have access to across
+                            your Google logins. No individual property grants.
                           </small>
                         </div>
                         <button
@@ -1566,8 +1565,7 @@ export function ExtractionApp() {
                                           checked={checked}
                                           disabled={
                                             busy ||
-                                            duplicate ||
-                                            (!checked && selected.length >= 100)
+                                            duplicate
                                           }
                                           onChange={() =>
                                             selectResources(
