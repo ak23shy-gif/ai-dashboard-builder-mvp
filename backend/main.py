@@ -410,8 +410,8 @@ def parse_targets(value):
         targets = json.loads(value)
     except json.JSONDecodeError:
         raise HTTPException(422, "targets must be a JSON array.")
-    if not isinstance(targets, list) or not targets:
-        raise HTTPException(422, "targets must be a non-empty JSON array.")
+    if not isinstance(targets, list) or len(targets) > 100:
+        raise HTTPException(422, "targets must be an array with 1 to 100 sources.")
     parsed = []
     for target in targets:
         if not isinstance(target, dict):
@@ -1057,7 +1057,7 @@ class SourceSelection(BaseModel):
 
 class BatchQuery(Query):
     resource: str = ""
-    targets: list[SourceSelection] = Field(min_length=1)
+    targets: list[SourceSelection] = Field(min_length=1, max_length=100)
 
 
 @app.post("/batches")
