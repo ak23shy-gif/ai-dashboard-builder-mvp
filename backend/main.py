@@ -937,9 +937,10 @@ async def fields(product: str, resource: str, request: Request, connection_id: s
         columns = list(dict.fromkeys(key for row in sample[:100] for key in row))
         numeric = [key for key in columns if any(isinstance(row.get(key), (int, float)) and not isinstance(row.get(key), bool) for row in sample[:100])]
         return {"dimensions": columns, "metrics": numeric, "sampleRows": len(sample)}
-    discovered = await discover_resources_cached(product, request, connection_id or "")
-    if resource not in {r["id"] for r in discovered}:
-        raise HTTPException(403, "Select an accessible resource.")
+    if not (product == "ga4" and resource == "properties/0"):
+        discovered = await discover_resources_cached(product, request, connection_id or "")
+        if resource not in {r["id"] for r in discovered}:
+            raise HTTPException(403, "Select an accessible resource.")
     data = await con.fields(resource)
     if product == "ga4":
         data["dimensions"] = list(dict.fromkeys(GA4_PUBLIC_SOURCE_FIELDS + data.get("dimensions", [])))
@@ -965,7 +966,7 @@ def checkpoint_key(uid, q):
     return hashlib.sha256((uid+json.dumps(spec, sort_keys=True)).encode()).hexdigest()
 
 
-async def validate_query(q, request, discovery_cache=None, connector_cache=None):
+async def validate_query(q, request, discovery_cache=None, connector_cache=None, metadata_cache=None, ga4_universal=False):
     uid = job_owner(request, q.product)
     cid = q.connection_id or uid
     if connector_cache is not None and cid in connector_cache:
@@ -1000,9 +1001,16 @@ async def validate_query(q, request, discovery_cache=None, connector_cache=None)
         inferred = list(dict.fromkeys(key for row in sample[:100] for key in row))
         meta = {**CATALOG[q.product], "dimensions": inferred, "metrics": inferred}
     else:
-        meta = {**CATALOG[q.product], **await con.fields(q.resource)}
-        if q.product == "ga4":
-            meta["dimensions"] = list(dict.fromkeys(GA4_PUBLIC_SOURCE_FIELDS + list(meta["dimensions"])))
+        metadata_resource = "properties/0" if q.product == "ga4" and ga4_universal else q.resource
+        metadata_key = (q.product, cid, metadata_resource)
+        if metadata_cache is not None and metadata_key in metadata_cache:
+            meta = metadata_cache[metadata_key]
+        else:
+            meta = {**CATALOG[q.product], **await con.fields(metadata_resource)}
+            if q.product == "ga4":
+                meta["dimensions"] = list(dict.fromkeys(GA4_PUBLIC_SOURCE_FIELDS + list(meta["dimensions"])))
+            if metadata_cache is not None:
+                metadata_cache[metadata_key] = meta
     if len(set(q.dimensions)) != len(q.dimensions) or len(set(q.metrics)) != len(q.metrics):
         raise HTTPException(422, "Duplicate fields are not allowed.")
     if not set(q.dimensions).issubset(meta["dimensions"]) or not set(q.metrics).issubset(meta["metrics"]):
@@ -1064,6 +1072,7 @@ class BatchQuery(Query):
 async def batch_extract(q: BatchQuery, request: Request):
     uid = job_owner(request, q.product)
     prepared, seen, discoveries, connectors = [], set(), {}, {}
+    metadata = {}
     for target in q.targets:
         # A resource selected through two logins must not double the reported totals.
         canonical = target.resource.split(":")[0] if q.product == "ads" else target.resource
@@ -1072,7 +1081,14 @@ async def batch_extract(q: BatchQuery, request: Request):
         seen.add(canonical)
         spec = q.model_dump(exclude={"targets", "resource", "connection_id"})
         source_query = Query(**{**spec, "resource": target.resource, "connection_id": target.connection_id, "options": {**q.options, **target.options}})
-        _, con, resource_meta = await validate_query(source_query, request, discoveries, connectors)
+        _, con, resource_meta = await validate_query(
+            source_query,
+            request,
+            discoveries,
+            connectors,
+            metadata_cache=metadata,
+            ga4_universal=len(q.targets) > 1,
+        )
         if source_query.product == "ga4":
             source_query.dimensions = ga4_api_dimensions(source_query.dimensions)
         token = read_token(uid, target.connection_id) if q.product != "api" else None

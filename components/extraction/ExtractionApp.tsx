@@ -366,6 +366,17 @@ export function ExtractionApp() {
   const selected = resources.filter((r) =>
     selectedKeys.includes(resourceKey(r)),
   );
+  const fieldResources =
+    product === "ga4" && selected.length > 1
+      ? Array.from(
+          new Map(
+            selected.map((r) => [
+              r.connection_id,
+              { ...r, id: "properties/0" },
+            ]),
+          ).values(),
+        )
+      : selected;
   const visibleResources = resources.filter((r) =>
     `${r.name} ${r.id} ${r.group || ""} ${r.email}`
       .toLowerCase()
@@ -660,7 +671,7 @@ export function ExtractionApp() {
     const apiQuery =
       product === "api" ? "&" + new URLSearchParams(apiOptions).toString() : "";
     Promise.all(
-      selected.map(async (r) => ({
+      fieldResources.map(async (r) => ({
         key: resourceKey(r),
         fields: await request<Fields>(
           `/products/${product}/fields?resource=${encodeURIComponent(r.id)}&connection_id=${encodeURIComponent(r.connection_id)}${apiQuery}`,
@@ -1527,6 +1538,13 @@ export function ExtractionApp() {
                               Select all visible
                             </button>
                             <button
+                              disabled={busy || !visibleResources.length}
+                              title="Replace the current batch with the visible results, up to 100 resources"
+                              onClick={() => selectResources(visibleResources)}
+                            >
+                              Replace with visible
+                            </button>
+                            <button
                               disabled={busy || !selected.length}
                               onClick={() => selectResources([])}
                             >
@@ -1638,15 +1656,18 @@ export function ExtractionApp() {
                   {fieldLoading && (
                     <p className="gx-note">
                       <Loader2 size={14} className="gx-spin" />
-                      Checking fields for every selected property…
+                      {product === "ga4" && selected.length > 1
+                        ? "Loading standard GA4 fields for the selected accounts…"
+                        : "Checking fields for the selected property…"}
                     </p>
                   )}
                   {selected.length > 1 && (
                     <p className="gx-note">
                       <Layers3 size={14} />
                       One combined export, with source Google account and
-                      property columns. Only fields available on all selected
-                      properties are listed.
+                      property columns. {product === "ga4"
+                        ? "Google’s universal fields are shown for multi-property selections; property-specific custom fields appear when one property is selected."
+                        : "Only fields available on all selected properties are listed."}
                     </p>
                   )}
                   {p.note && (
