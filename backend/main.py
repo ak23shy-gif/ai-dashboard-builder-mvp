@@ -147,10 +147,46 @@ async def token_value(workspace=None, connection=None):
         if not token:
             raise HTTPException(401, "Reconnect Google.")
         if token.get("expires_at", 0) < time.time()+60:
-            async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.post("https://oauth2.googleapis.com/token", data={"client_id": os.getenv("GOOGLE_CLIENT_ID"), "client_secret": os.getenv("GOOGLE_CLIENT_SECRET"), "refresh_token": token.get("refresh_token"), "grant_type": "refresh_token"})
+            # Google token refresh can briefly fail at the transport layer. Do not
+            # let a transient ReadError bubble up as an unhandled 500 from every
+            # resource/query request that needs a fresh access token.
+            timeout = httpx.Timeout(25, connect=10)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = None
+                for attempt in range(4):
+                    try:
+                        response = await client.post(
+                            "https://oauth2.googleapis.com/token",
+                            data={
+                                "client_id": os.getenv("GOOGLE_CLIENT_ID"),
+                                "client_secret": os.getenv("GOOGLE_CLIENT_SECRET"),
+                                "refresh_token": token.get("refresh_token"),
+                                "grant_type": "refresh_token",
+                            },
+                        )
+                    except (httpx.TimeoutException, httpx.NetworkError):
+                        if attempt == 3:
+                            raise HTTPException(
+                                503,
+                                "Google sign-in is temporarily unreachable while refreshing the connection. Retry in a minute; reconnect only if this keeps happening.",
+                            )
+                    else:
+                        transient = response.status_code == 429 or response.status_code >= 500
+                        if not transient or attempt == 3:
+                            break
+                    try:
+                        delay = min(float(response.headers.get("Retry-After", 2**attempt)), 8) if response else 2**attempt
+                    except (TypeError, ValueError):
+                        delay = 2**attempt
+                    await asyncio.sleep(delay + random.random())
+
+            if response is None:
+                raise HTTPException(503, "Google sign-in is temporarily unreachable. Retry in a minute.")
             if response.status_code != 200:
-                raise HTTPException(401, "Google session expired or was revoked. Reconnect Google.")
+                # Only credentials/revocation failures require the user to sign in again.
+                if response.status_code in (400, 401):
+                    raise HTTPException(401, "Google session expired or was revoked. Reconnect Google.")
+                raise HTTPException(503, "Google sign-in is temporarily unavailable. Retry in a minute.")
             token.update(response.json())
             token["expires_at"] = time.time()+token.get("expires_in", 3600)
             save_token(token, workspace)

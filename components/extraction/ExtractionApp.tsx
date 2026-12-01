@@ -212,17 +212,33 @@ const urlWithFormat = (value: string, format: "csv" | "json") => {
   }
 };
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let r: Response;
-  try {
-    r = await fetch(`${publicApiBase}${path}`, {
-      ...init,
-      credentials: "include",
-    });
-  } catch {
-    throw new Error(
-      "Could not reach the deployed extraction backend. Check Render status and try again.",
-    );
+  const method = (init?.method || "GET").toUpperCase();
+  const canRetry = method === "GET" || method === "HEAD";
+  const retryDelays = canRetry ? [3000, 6000, 12000, 18000, 20000] : [];
+  let r: Response | undefined;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    try {
+      r = await fetch(`${publicApiBase}${path}`, {
+        ...init,
+        credentials: "include",
+      });
+    } catch {
+      if (attempt === retryDelays.length) {
+        throw new Error(
+          "The extraction backend could not be reached after waiting for Render to wake. Check the connection and try again.",
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+      continue;
+    }
+
+    const isTemporaryGatewayError = [502, 503, 504].includes(r.status);
+    if (!canRetry || !isTemporaryGatewayError || attempt === retryDelays.length) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
   }
+  if (!r) throw new Error("The extraction backend did not return a response.");
   const text = await r.text();
   let d: any = null;
   try {
