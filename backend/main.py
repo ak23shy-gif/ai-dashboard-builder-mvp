@@ -515,6 +515,47 @@ async def query_rows(q):
                     yield row
 
 
+def stream_ga4_csv(spec, ga4_plan=None, ga4_wanted_fields=None):
+    """Stream GA4 CSV rows as they arrive instead of buffering a full report."""
+    import csv
+    import io
+
+    if ga4_plan:
+        wanted = [f for f in (ga4_wanted_fields or []) if f not in ga4_plan["ignored_fields"]]
+        columns = column_names(wanted)
+    else:
+        selected = spec["fields"] or (spec["dimensions"] + spec["metrics"])
+        source_fields = [f for f in selected if f in GA4_SOURCE_FIELDS]
+        data_fields = [f for f in selected if f not in GA4_SOURCE_FIELDS]
+        columns = column_names(source_fields + data_fields)
+
+    async def generate():
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf, lineterminator="\r\n")
+        writer.writerow(columns)
+        yield "\ufeff" + buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+
+        async for row in query_rows(spec):
+            if ga4_plan:
+                clean = clean_projected_row(
+                    row,
+                    [f for f in (ga4_wanted_fields or []) if f not in ga4_plan["ignored_fields"]],
+                    ga4_plan["output_source_fields"],
+                    ga4_plan["output_aliases"],
+                )
+            else:
+                names = column_names(row.keys())
+                clean = dict(zip(names, row.values()))
+            writer.writerow([clean.get(column) for column in columns])
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+
+    return generate()
+
+
 
 
 def normalize_pasted_url(value):
@@ -555,6 +596,8 @@ def spec_from_query_url(raw_url):
     for key in ("chunk", "chunk_days", "chunk_months"):
         if qs.get(key):
             options[key] = qs[key]
+    if qs.get("limit"):
+        options["limit"] = qs["limit"]
     if product == "api":
         options.update({k: qs[k] for k in ("url", "method", "headers", "body", "data_path", "limit") if k in qs})
         resources = ["endpoint"]
@@ -819,20 +862,20 @@ async def windsor_googleanalytics4(request: Request, format: str = "json"):
     for key in ("chunk", "chunk_days", "chunk_months"):
         if params.get(key):
             options[key] = params[key]
+    if params.get("limit"):
+        options["limit"] = params["limit"]
     start, end = apply_exclude_recent_days(params.get("date_from") or params.get("start"), params.get("date_to") or params.get("end"), params)
     spec = {"product": "ga4", "workspace": workspace, "connection_id": params.get("connection_id", ""), "resources": [t["resource"] for t in targets], "targets": targets, "start": start, "end": end, "fields": [], "dimensions": output_source_fields + dimensions, "metrics": metrics, "options": options}
+    if format == "csv":
+        return StreamingResponse(
+            stream_ga4_csv(spec, plan, fields),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="googleanalytics4.csv"'},
+        )
     rows = []
     async for row in query_rows(spec):
         wanted = [f for f in fields if f not in plan["ignored_fields"]]
         rows.append(clean_projected_row(row, wanted, output_source_fields, output_aliases))
-    if format == "csv":
-        import csv, io
-        columns = list(dict.fromkeys(k for row in rows for k in row))
-        buf = io.StringIO(newline="")
-        writer = csv.DictWriter(buf, fieldnames=columns, lineterminator="\r\n")
-        writer.writeheader()
-        writer.writerows(rows)
-        return StreamingResponse(iter(["\ufeff" + buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=googleanalytics4.csv"})
     return {"data": rows}
 
 @app.get("/query/{product}")
@@ -858,6 +901,8 @@ async def direct_query(product: str, request: Request, format: str = "json"):
     for key in ("chunk", "chunk_days", "chunk_months"):
         if params.get(key):
             options[key] = params[key]
+    if params.get("limit"):
+        options["limit"] = params["limit"]
     if product == "api":
         options.update({k: params[k] for k in ("url", "method", "headers", "body", "data_path", "limit") if k in params})
         resources = ["endpoint"]
@@ -889,6 +934,12 @@ async def direct_query(product: str, request: Request, format: str = "json"):
     }
     if format not in ("json", "csv"):
         raise HTTPException(422, "Choose json or csv.")
+    if format == "csv" and product == "ga4":
+        return StreamingResponse(
+            stream_ga4_csv(spec, ga4_plan, ga4_wanted_fields),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="googleanalytics4.csv"'},
+        )
     if format == "json":
         def clean_direct_row(row):
             if ga4_plan:

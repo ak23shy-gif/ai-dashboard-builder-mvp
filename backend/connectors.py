@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 import httpx
+from fastapi import HTTPException
 
 S = "https://www.googleapis.com/auth/"
 CATALOG = {
@@ -115,7 +116,12 @@ class GA4(Connector):
         while current <= end_date:
             chunk_end = min(end_date, current + timedelta(days=chunk_days - 1))
             offset = 0
-            base_body = {"dateRanges": [{"startDate": current.isoformat(), "endDate": chunk_end.isoformat()}], "dimensions": [{"name": x} for x in q.dimensions], "metrics": [{"name": x} for x in q.metrics], "limit": int(options.get("limit", 100000) or 100000), "orderBys": [{"dimension": {"dimensionName": x}} for x in q.dimensions]}
+            try:
+                requested_limit = int(options.get("limit", 100000) or 100000)
+            except (TypeError, ValueError):
+                raise HTTPException(422, "GA4 limit must be a positive integer no greater than 250000.")
+            page_limit = max(1, min(requested_limit, 250000))
+            base_body = {"dateRanges": [{"startDate": current.isoformat(), "endDate": chunk_end.isoformat()}], "dimensions": [{"name": x} for x in q.dimensions], "metrics": [{"name": x} for x in q.metrics], "limit": page_limit, "orderBys": [{"dimension": {"dimensionName": x}} for x in q.dimensions]}
             base_body.update(ga4_filters(options.get("filters")))
             while True:
                 body = {**base_body, "offset": offset}
