@@ -41,6 +41,7 @@ refresh_lock = asyncio.Lock()
 job_lock = asyncio.Lock()
 resource_cache = {}
 RESOURCE_CACHE_TTL = 600
+SESSION_TTL_SECONDS = 90 * 24 * 60 * 60
 
 
 
@@ -81,7 +82,7 @@ def require_query_key(request, workspace="local-api"):
 
 def create_session(workspace):
     sid = secrets.token_urlsafe(48)
-    expires = time.time()+86400*7
+    expires = time.time() + SESSION_TTL_SECONDS
     sessions[sid] = dict(owner=workspace, expires=expires)
     with db() as c:
         c.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
@@ -371,7 +372,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
         save_token(token, workspace)
     sid = create_session(workspace)
     response = RedirectResponse(ORIGIN)
-    response.set_cookie("extract_session", sid, **cookie_settings(86400*7))
+    response.set_cookie("extract_session", sid, **cookie_settings(SESSION_TTL_SECONDS))
     response.delete_cookie("extract_oauth")
     return response
 
